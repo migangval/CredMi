@@ -7,7 +7,7 @@
 body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.45 system-ui,sans-serif}main{max-width:560px;margin:auto;padding:16px}
 section{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:14px;margin-bottom:14px}
 input,select{width:100%;box-sizing:border-box;padding:10px;margin:4px 0 8px;font:inherit;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--ink)}
-input[type=checkbox]{width:auto}button{font:inherit;padding:10px 14px;margin:6px 6px 0 0;border:0;border-radius:8px;background:var(--acc);color:var(--card)}
+input[type=checkbox]{width:auto}#ops button{display:block;width:100%;text-align:left;background:var(--bg);color:var(--ink);border:1px solid var(--line)}#ops button[aria-pressed=true]{border:2px solid var(--acc)}button:disabled{opacity:.5}button{font:inherit;padding:10px 14px;margin:6px 6px 0 0;border:0;border-radius:8px;background:var(--acc);color:var(--card)}
 [hidden]{display:none}td{padding:4px 8px 4px 0;border-top:1px solid var(--line)}
 </style></head><body><main>
 <h1>CredMi</h1><p id="msg" role="status"></p>
@@ -24,15 +24,17 @@ input[type=checkbox]{width:auto}button{font:inherit;padding:10px 14px;margin:6px
 <label>Monto máximo<input id="max" type="number" min="100" required></label>
 <button>Guardar</button></form></section>
 <section id="req" hidden><h2>Solicitar préstamo</h2><form id="fr">
+<p><strong>Crédito disponible: <span id="disp">…</span></strong><br><small id="limite"></small></p>
 <label>Nombre completo<input id="nom" maxlength="80" required></label>
 <label>Teléfono<input id="tel" type="tel" maxlength="20" required></label>
 <label>Monto<input id="monto" type="number" min="100" step="0.01" required></label>
 <label>Pagos<select id="frec"><option value="7">Semanales</option><option value="15">Quincenales</option><option value="30" selected>Mensuales</option></select></label>
 <label>Número de pagos<input id="num" type="number" min="1" max="52" required></label>
+<div id="ops"></div>
 <p id="prev"></p>
 <p>Aviso de privacidad: <span id="resp"></span> usará tu nombre, teléfono y correo solo para evaluar, administrar y cobrar tu préstamo. Puedes pedirle consultar, corregir o borrar tus datos.</p>
 <label><input id="ok" type="checkbox" required> Acepto las condiciones y el aviso</label><br>
-<button>Enviar solicitud</button></form></section>
+<button id="enviar">Enviar solicitud</button></form></section>
 <div id="list"></div></div>
 </main>
 <script type="module">
@@ -57,7 +59,7 @@ const el=(t,x)=>{const e=document.createElement(t);if(x!=null)e.textContent=x;re
 const say=t=>$('msg').textContent=t;
 const run=async f=>{try{say('');await f()}catch(e){say('No se pudo completar: '+(e.code||e.message))}};
 const today=()=>{const d=new Date();return new Date(d-d.getTimezoneOffset()*6e4).toISOString().slice(0,10)};
-let cfg=null,isAdmin=false,stop=[];
+let cfg=null,isAdmin=false,stop=[],mine=null,disp=0;
 
 function calc(l){
   const c=Math.round(l.monto*100),int=Math.round(c*l.tasa/100*(l.frec*l.num/30)),tot=c+int,base=Math.floor(tot/l.num);
@@ -76,7 +78,37 @@ function calc(l){
 }
 const terms=l=>{const c=calc(l);return `Total ${$$(c.tot)} (interés ${$$(c.int)}), ${l.num} pagos de aprox. ${$$(c.rows[0].a)}, tasa ${l.tasa}% mensual, costo anual aprox. ${c.cat.toFixed(0)}%`};
 const form=()=>({monto:+$('monto').value,tasa:cfg.tasa,frec:+$('frec').value,num:+$('num').value,ini:''});
-$('fr').oninput=()=>{const l=form();$('prev').textContent=cfg&&l.monto>0&&l.num>=1&&l.num<=52?terms(l):''};
+// Disponible = monto máximo - capital solicitado o aún no pagado
+function disponible(){
+  const usado=mine.reduce((s,d)=>{const l=d.data();
+    return s+(l.estado=='solicitado'?l.monto:l.estado=='activo'?l.monto*(1-l.paid/l.num):0)},0);
+  return Math.max(0,Math.round((cfg.max-usado)*100)/100);
+}
+const PLAZOS=[[7,'semanales',[4,8,12]],[15,'quincenales',[2,4,6]],[30,'mensuales',[1,3,6]]];
+function opciones(){
+  const ops=$('ops');ops.textContent='';
+  if(!cfg||!mine){$('disp').textContent='…';$('limite').textContent='';$('enviar').disabled=true;return}
+  disp=disponible();
+  $('disp').textContent=$$(disp);$('limite').textContent='Tu límite es '+$$(cfg.max);
+  $('monto').max=disp;$('enviar').disabled=disp<100;
+  if(disp<100){$('prev').textContent='Por ahora no tienes crédito disponible.';return}
+  const monto=+$('monto').value||disp;
+  if(monto<100||monto>disp){$('prev').textContent=monto>disp?'El monto supera tu crédito disponible.':'El monto mínimo es '+$$(100)+'.';return}
+  ops.append(el('p',`Opciones de pago para ${$$(monto)}:`));
+  for(const[frec,nombre,nums]of PLAZOS)for(const num of nums){
+    const c=calc({monto,tasa:cfg.tasa,frec,num,ini:''});
+    const b=el('button',`${num} ${num==1?'pago '+nombre.replace(/es$/,''):'pagos '+nombre} de ${$$(c.rows[0].a)} · total ${$$(c.tot)}`);
+    b.type='button';b.setAttribute('aria-pressed',+$('frec').value==frec&&+$('num').value==num);
+    b.onclick=()=>{$('monto').value=monto;$('frec').value=frec;$('num').value=num;actualizar()};
+    ops.append(b);
+  }
+}
+function actualizar(){
+  $('prev').textContent='';opciones();
+  const l=form();
+  if(cfg&&mine&&l.monto>=100&&l.monto<=disp&&l.num>=1&&l.num<=52)$('prev').textContent=terms(l);
+}
+$('fr').oninput=actualizar;
 
 $('fl').onsubmit=e=>{e.preventDefault();const f=e.submitter?.value=='up'?createUserWithEmailAndPassword:signInWithEmailAndPassword;
   run(()=>f(auth,$('mail').value,$('pw').value))};
@@ -85,8 +117,9 @@ $('fc').onsubmit=e=>{e.preventDefault();run(async()=>{
   await setDoc(doc(db,'config','pago'),{titular:$('titular').value,banco:$('banco').value,clabe:$('clabe').value,tasa:+$('tasa').value,max:+$('max').value});
   say('Guardado')})};
 $('fr').onsubmit=e=>{e.preventDefault();run(async()=>{
+  if(!mine||form().monto>disponible())throw new Error('el monto supera tu crédito disponible');
   await addDoc(collection(db,'prestamos'),{...form(),uid:auth.currentUser.uid,nom:$('nom').value.trim(),tel:$('tel').value.trim(),estado:'solicitado',paid:0,creado:serverTimestamp()});
-  e.target.reset();$('prev').textContent='';say('Solicitud enviada')})};
+  e.target.reset();actualizar();say('Solicitud enviada')})};
 
 function render(docs){
   const list=$('list');list.textContent='';
@@ -117,8 +150,8 @@ function render(docs){
 }
 
 onAuthStateChanged(auth,user=>run(async()=>{
-  stop.forEach(f=>f());stop=[];cfg=null;isAdmin=false;
-  $('list').textContent='';$('fr').reset();$('fc').reset();$('prev').textContent='';
+  stop.forEach(f=>f());stop=[];cfg=null;isAdmin=false;mine=null;
+  $('list').textContent='';$('fr').reset();$('fc').reset();$('prev').textContent='';$('ops').textContent='';
   $('login').hidden=!!user;$('app').hidden=!user;$('adm').hidden=$('req').hidden=true;
   if(!user)return;
   $('pw').value='';
@@ -130,13 +163,14 @@ onAuthStateChanged(auth,user=>run(async()=>{
   stop.push(onSnapshot(doc(db,'config','pago'),s=>{
     cfg=s.data()||null;
     $('req').hidden=isAdmin||!cfg;
-    if(cfg){$('resp').textContent=cfg.titular;$('monto').max=cfg.max;
+    if(cfg){$('resp').textContent=cfg.titular;
       if(isAdmin)for(const k of['titular','banco','clabe','tasa','max'])$(k).value=cfg[k]}
     else if(!isAdmin)say('El prestamista aún no configura la app.');
     if(docs)render(docs);
+    if(!isAdmin)actualizar();
   },fail));
   const col=collection(db,'prestamos');
   stop.push(onSnapshot(isAdmin?col:query(col,where('uid','==',user.uid)),s=>{
-    docs=[...s.docs].sort((a,b)=>(b.data().creado?.seconds||0)-(a.data().creado?.seconds||0));render(docs)},fail));
+    docs=[...s.docs].sort((a,b)=>(b.data().creado?.seconds||0)-(a.data().creado?.seconds||0));render(docs);if(!isAdmin){mine=docs;actualizar()}},fail));
 }));
 </script></body></html>
